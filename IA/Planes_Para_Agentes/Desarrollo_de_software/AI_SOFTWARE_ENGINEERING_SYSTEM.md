@@ -1610,6 +1610,15 @@ El snapshot debe incluir:
 
 Esta norma protege al proyecto contra cambios que puedan romper la funcionalidad existente y permite una recuperación rápida ante problemas inesperados.
 
+### Retención de snapshots
+
+Para evitar acumular snapshots innecesarios, se debe mantener **únicamente los últimos 3 snapshots** del proyecto. Cuando se crea un nuevo snapshot:
+
+1. Listar todos los snapshots existentes ordenados por fecha.
+2. Si hay más de 3, eliminar los más antiguos hasta dejar solo los 3 más recientes.
+
+Esta regla evita que el directorio de snapshots crezca sin control y ocupa espacio innecesario en el repositorio.
+
 ---
 
 ## 63. Colores y estilos de texto en CLI
