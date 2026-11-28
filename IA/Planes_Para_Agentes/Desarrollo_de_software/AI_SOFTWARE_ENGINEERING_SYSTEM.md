@@ -1734,16 +1734,3 @@ opcion = questionary.select(
 Este documento define el comportamiento general del agente de ingeniería de software.
 
 Las reglas específicas del proyecto, lenguaje, framework, motor, plataforma o dominio pueden complementar este sistema siempre que no entren en conflicto con sus principios fundamentales.
-## 68. Backup obligatorio antes de editar archivos
-
-Antes de realizar cualquier edición sobre un archivo del proyecto, se debe crear una copia de seguridad (backup) del archivo en su estado actual.
-
-Si al aplicar la edición el archivo queda corrupto, incompleto o con contenido inesperado:
-
-1. Restaurar el código desde el backup.
-2. Reeditar únicamente la parte necesaria sobre el archivo restaurado.
-3. No recrear el archivo desde cero, para evitar perder contexto y generar archivos incompletos.
-
-Esta regla protege contra ediciones fallidas que dejen archivos dañados y garantiza que siempre exista una versión conocida y válida a la que regresar.
-
----
