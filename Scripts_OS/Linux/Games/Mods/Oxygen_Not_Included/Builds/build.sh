@@ -284,7 +284,7 @@ fix_csproj_hintpaths() {
   local endref_regex='</Reference>'
   local hintpath_regex='<HintPath>.*</HintPath>'
 
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     # Detectar <Reference Include="Nombre"> y guardar el nombre del ensamblado
     if [[ "$line" =~ $ref_regex ]]; then
       current_ref="${BASH_REMATCH[1]}"
@@ -340,6 +340,24 @@ do_build() {
 $CSPROJ_FILE
 Configuración: $BUILD_CONFIG"
 
+  # Detectar TargetFramework del .csproj (ej. net48, net471, netstandard2.1)
+  local target_framework
+  target_framework="$(grep -oP '<TargetFramework>\K[^<]+' "$CSPROJ_FILE" 2>/dev/null || true)"
+  target_framework="${target_framework:-net48}"
+
+  # Validar compatibilidad de TargetFramework con las DLLs de referencia
+  if [[ "$target_framework" == "net471" || "$target_framework" == "net472" ]]; then
+    ui_info "TargetFramework detectado" "$target_framework (puede ser incompatible con DLLs de .NET 4.8)"
+    if ui_ask_yesno "Corregir TargetFramework" "¿Actualizar TargetFramework de $target_framework a net48 en:\n$CSPROJ_FILE\n\nRequerido si las DLLs de referencia son .NET 4.8."; then
+      sed -i "s#<TargetFramework>${target_framework}</TargetFramework>#<TargetFramework>net48</TargetFramework>#" "$CSPROJ_FILE"
+      target_framework="net48"
+      ui_info "TargetFramework actualizado" "Se cambió a net48. Vuelve a ejecutar el build."
+      return 0
+    fi
+  fi
+
+
+
   # Sincronizar DLLs de referencia desde LIB_DIR hacia lib/ (el csproj las busca allí).
   # Se excluyen ensamblados de framework que causan conflictos de versión con net48
   # (netstandard 2.1 del juego vs 2.0 del framework, System.Net.Http duplicado).
@@ -366,9 +384,9 @@ $lib_target"
   fix_csproj_hintpaths "$CSPROJ_FILE" "$lib_target"
 
 
-  local log_file
-  log_file="$csproj_dir/build.log"
-
+  local log_dir="$csproj_dir/bin/$BUILD_CONFIG/$target_framework"
+  mkdir -p "$log_dir"
+  local log_file="$log_dir/build.log"
   # Ejecutar el build capturando salida
   set +e
   (
@@ -379,15 +397,20 @@ $lib_target"
 
   if [[ $build_status -eq 0 ]]; then
     local out_dll
-    out_dll="$csproj_dir/bin/$BUILD_CONFIG/net48/$(basename "$CSPROJ_FILE" .csproj).dll"
+    out_dll="$csproj_dir/bin/$BUILD_CONFIG/$target_framework/$(basename "$CSPROJ_FILE" .csproj).dll"
     # El AssemblyName puede diferir del nombre del archivo; buscar la DLL más reciente
     if [[ ! -f "$out_dll" ]]; then
-      out_dll=$(find "$csproj_dir/bin/$BUILD_CONFIG/net48" -name "*.dll" -newer "$log_file" 2>/dev/null | head -1)
+      out_dll=$(find "$csproj_dir/bin/$BUILD_CONFIG/$target_framework" -name "*.dll" -newer "$log_file" 2>/dev/null | head -1)
     fi
 
     if [[ -n "$out_dll" && -f "$out_dll" ]]; then
       ui_info "Éxito" "Build completado:
 $out_dll"
+      # Copiar traducciones .po externas junto al .dll
+      local out_dir
+      out_dir="$(dirname "$out_dll")"
+      copy_translations "$out_dir" "$csproj_dir/strings"
+
     else
       ui_info "Éxito" "Build completado sin errores (no se localizó la DLL de salida automáticamente)."
     fi
@@ -403,6 +426,99 @@ $out_dll"
     return 1
   fi
 }
+
+# ---------------------------------------------------------------------------
+# Copiar traducciones .po externas junto al .dll compilado
+# ---------------------------------------------------------------------------
+# Copia los archivos .po desde strings/ hacia el directorio de salida del build
+# para que estén junto al .dll sin compilarse dentro del ensamblado.
+# ---------------------------------------------------------------------------
+copy_translations() {
+  local out_dir="$1"
+  local strings_dir="${2:-$csproj_dir/strings}"
+
+  if [[ ! -d "$strings_dir" ]]; then
+    return 0
+  fi
+
+  local po_files
+  po_files=$(find "$strings_dir" -maxdepth 1 -name "*.po" -print 2>/dev/null)
+  if [[ -z "$po_files" ]]; then
+    return 0
+  fi
+
+  local copied=0
+  while IFS= read -r po_file; do
+    cp -u "$po_file" "$out_dir/" 2>/dev/null && copied=$((copied+1))
+  done <<< "$po_files"
+
+  if [[ $copied -gt 0 ]]; then
+    ui_info "Traducciones copiadas" "Se copiaron $copied archivo(s) .po a:
+$out_dir"
+  fi
+}
+# ---------------------------------------------------------------------------
+# Extraer strings traducibles de los archivos .cs
+# ---------------------------------------------------------------------------
+# Ejecuta extract_strings.sh para regenerar el .pot desde el código fuente.
+# Requiere que PROJECT_DIR y CSPROJ_FILE estén configurados.
+do_extract_strings() {
+  # 1. Preguntar carpeta del proyecto
+  local proj
+  proj=$(ui_ask_dir "Extraer strings - Paso 1/2: Carpeta del proyecto" \
+    "Selecciona la carpeta que contiene el código fuente del mod:" \
+    "${PROJECT_DIR:-$SCRIPT_DIR}")
+  if [[ -z "$proj" ]]; then
+    ui_error "Cancelado" "No se seleccionó directorio de proyecto."
+    return 1
+  fi
+  PROJECT_DIR="$proj"
+
+  # 2. Preguntar archivo .csproj
+  local csproj_default="$PROJECT_DIR/Mod-Manager.csproj"
+  [[ -f "$CSPROJ_FILE" ]] && csproj_default="$CSPROJ_FILE"
+  local csproj
+  csproj=$(ui_ask_file "Extraer strings - Paso 2/2: Archivo .csproj" \
+    "Selecciona el archivo de proyecto .csproj a procesar:" "$csproj_default" "*.csproj")
+  if [[ -z "$csproj" ]]; then
+    ui_error "Cancelado" "No se seleccionó archivo .csproj."
+    return 1
+  fi
+  CSPROJ_FILE="$csproj"
+
+  local csproj_dir
+  csproj_dir="$(dirname "$CSPROJ_FILE")"
+
+  # Detectar namespace desde el nombre del proyecto (sin extensión .csproj)
+  local namespace
+  namespace="$(basename "$CSPROJ_FILE" .csproj)"
+
+  local strings_dir="$csproj_dir/strings"
+  local pot_file="$strings_dir/${namespace,,}.pot"
+
+  if [[ ! -f "$SCRIPT_DIR/extract_strings.sh" ]]; then
+    ui_error "Falta script" "No se encontró extract_strings.sh en:
+$SCRIPT_DIR"
+    return 1
+  fi
+
+  ui_info "Extrayendo strings" "Ejecutando extract_strings.sh para:
+$CSPROJ_FILE
+Namespace: $namespace"
+
+  bash "$SCRIPT_DIR/extract_strings.sh" "$namespace" "$csproj_dir" "$pot_file"
+  local status=$?
+
+  if [[ $status -eq 0 ]]; then
+    ui_info "Extracción completa" "Strings extraídos a:
+$pot_file"
+  else
+    ui_error "Extracción falló" "extract_strings.sh salió con código $status"
+    return 1
+  fi
+  return 0
+}
+
 
 validate_params() {
   if [[ -z "$PROJECT_DIR" || -z "$CSPROJ_FILE" || -z "$LIB_DIR" ]]; then
@@ -448,6 +564,7 @@ main_menu() {
     local choice
     choice=$(ui_ask_list "Mod Manager ONI - Build" "Elige una acción:" \
       "Configurar rutas y guardar" \
+      "Extraer strings desde código fuente" \
       "Compilar (usar configuración guardada)" \
       "Reconfigurar y compilar" \
       "Salir")
@@ -456,6 +573,10 @@ main_menu() {
       "Configurar rutas y guardar")
         load_config
         interactive_configure || continue
+        ;;
+      "Extraer strings desde código fuente")
+        load_config
+        do_extract_strings || continue
         ;;
       "Compilar (usar configuración guardada)")
         load_config
@@ -472,11 +593,17 @@ main_menu() {
   done
 }
 
+
 # ---------------------------------------------------------------------------
 # Entrada
 # ---------------------------------------------------------------------------
 
 main() {
+  if [[ "${1:-}" == "--extract" ]]; then
+    load_config
+    do_extract_strings
+    exit $?
+  fi
   if [[ "${1:-}" == "--cli" || "${1:-}" == "--config" ]]; then
     if [[ "${1:-}" == "--config" ]]; then
       load_config
